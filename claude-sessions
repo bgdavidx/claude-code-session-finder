@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Thin launcher so you can type `claude-sessions ...` from anywhere.
+# Resolves this script's real location (following symlinks) and runs the finder.
+set -euo pipefail
+
+src="${BASH_SOURCE[0]}"
+while [ -h "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" != /* ]] && src="$dir/$src"
+done
+dir="$(cd -P "$(dirname "$src")" && pwd)"
+
+exec python3 "$dir/session_finder.py" "$@"
