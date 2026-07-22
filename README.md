@@ -71,3 +71,32 @@ first query.
 
 The projects directory is resolved from `$CLAUDE_CONFIG_DIR/projects` if set,
 otherwise `~/.claude/projects`.
+
+## Multiple config profiles
+
+If you run Claude Code against separate config directories (via
+`CLAUDE_CONFIG_DIR`, e.g. one profile per client or account), the finder scopes
+to whichever profile is set — and a resumed session carries that
+`CLAUDE_CONFIG_DIR` through, so you land back in the right profile:
+
+```bash
+CLAUDE_CONFIG_DIR=~/.claude-work claude-sessions        # browse the "work" profile
+CLAUDE_CONFIG_DIR=~/.claude-work claude-sessions --deep oauth
+```
+
+Each profile keeps its own cache (`$CLAUDE_CONFIG_DIR/.session-index.json`), so
+they never mix.
+
+If you have a wrapper that launches Claude Code per profile, you can add a
+`sessions` verb that routes to the finder with the matching config dir. For a
+wrapper like `claude.sh {profile} <args...>`:
+
+```bash
+if [ "$2" = "sessions" ]; then
+  CLAUDE_CONFIG_DIR=~/.claude-"$1" python3 /path/to/session_finder.py "${@:3}"
+else
+  CLAUDE_CONFIG_DIR=~/.claude-"$1" claude "${@:2}"
+fi
+```
+
+Then `claude.sh work sessions` browses the "work" profile's sessions.

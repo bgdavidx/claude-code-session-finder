@@ -405,7 +405,11 @@ def run_tui(sessions: list[Session], initial_query: str, deep: bool) -> Session 
 def resume(session: Session, dry_run: bool = False) -> None:
     cmd = ["claude", "--resume", session.session_id]
     workdir = session.cwd if session.cwd and Path(session.cwd).is_dir() else None
-    shown = f"cd {workdir or '.'} && claude --resume {session.session_id}"
+    # Surface CLAUDE_CONFIG_DIR in the shown command so a copy-paste resumes the
+    # same profile the finder was scoped to (it's inherited by subprocess anyway).
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    prefix = f"CLAUDE_CONFIG_DIR={cfg} " if cfg else ""
+    shown = f"cd {workdir or '.'} && {prefix}claude --resume {session.session_id}"
     print(shown)
     if dry_run:
         return
