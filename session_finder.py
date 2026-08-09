@@ -180,6 +180,39 @@ def deep_text(path: Path) -> str:
     return " ".join(parts)
 
 
+def read_transcript(path: Path, max_turns: int = 400) -> list[tuple[str, str]]:
+    """Return ordered (role, text) turns for a session, for the preview pane.
+
+    Only user/assistant turns with visible text are kept; synthetic user turns
+    that are wholly a system/tool tag (start with '<') are skipped.
+    """
+    turns: list[tuple[str, str]] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if len(line) > FAST_LINE_LIMIT * 5:
+                    continue
+                try:
+                    o = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if o.get("type") not in ("user", "assistant"):
+                    continue
+                msg = o.get("message") or {}
+                text = _oneline(_extract_text(msg.get("content")))
+                if not text:
+                    continue
+                role = msg.get("role") or o.get("type")
+                if role == "user" and text.startswith("<"):
+                    continue
+                turns.append((role, text))
+                if len(turns) >= max_turns:
+                    break
+    except OSError:
+        pass
+    return turns
+
+
 def load_cache() -> dict:
     p = cache_path()
     if not p.exists():
@@ -302,6 +335,109 @@ def print_results(sessions: list[Session], query: str, deep: bool) -> None:
 # Curses TUI
 # ---------------------------------------------------------------------------
 
+def _wrap(text: str, width: int) -> list[str]:
+    """Word-wrap a single line to width; always returns at least one line."""
+    if width < 1:
+        return [text]
+    words = text.split(" ")
+    lines: list[str] = []
+    cur = ""
+    for word in words:
+        if not cur:
+            cur = word
+        elif len(cur) + 1 + len(word) <= width:
+            cur += " " + word
+        else:
+            lines.append(cur)
+            cur = word
+        # A single word longer than width: hard-split it.
+        while len(cur) > width:
+            lines.append(cur[:width])
+            cur = cur[width:]
+    lines.append(cur)
+    return lines
+
+
+def preview_session(stdscr, session: "Session") -> str:
+    """Full-screen scrollable transcript preview.
+
+    Returns 'resume' if the user chose to resume from here, else 'back'.
+    """
+    import curses
+
+    turns = read_transcript(Path(session.path))
+
+    def render_lines(width: int) -> list[tuple[str, int]]:
+        """Build (text, attr_key) rows. attr_key: 0=user label,1=assistant label,2=body."""
+        import curses as _c
+        rows: list[tuple[str, int]] = []
+        if not turns:
+            rows.append(("(no readable messages in this session)", 2))
+            return rows
+        for role, text in turns:
+            label = "You" if role == "user" else "Claude"
+            rows.append((f"{label}:", 0 if role == "user" else 1))
+            for wl in _wrap(text, width):
+                rows.append(("  " + wl, 2))
+            rows.append(("", 2))
+        return rows
+
+    top = 0
+    while True:
+        h, w = stdscr.getmaxyx()
+        stdscr.erase()
+        title = f"{session.title}"
+        stdscr.addnstr(0, 0, title[: w - 1], w - 1, curses.A_BOLD)
+        sub = f"[{session.project}]  {session.git_branch}  {rel_time(session.mtime)}"
+        stdscr.addnstr(1, 0, sub[: w - 1], w - 1, curses.A_DIM)
+
+        body_top = 3
+        body_h = h - body_top - 1
+        rows = render_lines(w - 2)
+        max_top = max(0, len(rows) - body_h)
+        top = max(0, min(top, max_top))
+
+        for i, (text, key) in enumerate(rows[top:top + body_h]):
+            attr = curses.A_NORMAL
+            try:
+                if key == 0:
+                    attr = curses.color_pair(2) | curses.A_BOLD
+                elif key == 1:
+                    attr = curses.A_BOLD
+            except curses.error:
+                pass
+            try:
+                stdscr.addnstr(body_top + i, 0, text, w - 1, attr)
+            except curses.error:
+                pass
+
+        more = "" if top >= max_top else "  (more below)"
+        footer = f"UP/DOWN/PgUp/PgDn scroll  Enter/r resume  Esc/q back{more}"
+        try:
+            stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
+        except curses.error:
+            pass
+        stdscr.refresh()
+
+        ch = stdscr.getch()
+        if ch in (27, ord("q")):  # Esc / q
+            return "back"
+        elif ch in (curses.KEY_ENTER, 10, 13, ord("r")):
+            return "resume"
+        elif ch in (curses.KEY_DOWN, 14):
+            top += 1
+        elif ch in (curses.KEY_UP, 16):
+            top -= 1
+        elif ch in (curses.KEY_NPAGE, 6):  # PgDn / ^F
+            top += body_h
+        elif ch in (curses.KEY_PPAGE, 2):  # PgUp / ^B
+            top -= body_h
+        elif ch in (curses.KEY_HOME, ord("g")):
+            top = 0
+        elif ch in (curses.KEY_END, ord("G")):
+            top = max_top
+
+
 def run_tui(sessions: list[Session], initial_query: str, deep: bool) -> Session | None:
     import curses
 
@@ -357,7 +493,7 @@ def run_tui(sessions: list[Session], initial_query: str, deep: bool) -> Session 
 
             footer = (
                 f"[{len(results)} match(es)]  ({mode})  "
-                f"UP/DOWN select  Enter resume  ^D deep  Esc quit"
+                f"UP/DOWN select  Tab preview  Enter resume  ^D deep  Esc quit"
             )
             try:
                 stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
@@ -377,6 +513,11 @@ def run_tui(sessions: list[Session], initial_query: str, deep: bool) -> Session 
                 selected = max(0, selected - 1)
             elif ch in (curses.KEY_DOWN, 14):  # down / ^N
                 selected = min(len(results) - 1, selected + 1)
+            elif ch in (9, curses.KEY_RIGHT):  # Tab / Right -> preview
+                if results:
+                    action = preview_session(stdscr, results[selected])
+                    if action == "resume":
+                        return results[selected]
             elif ch == 4:  # Ctrl-D -> toggle deep
                 if deep_cache is None:
                     stdscr.addnstr(h - 1, 0, "Building full-text index...".ljust(w - 1), w - 1)

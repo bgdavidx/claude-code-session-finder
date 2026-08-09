@@ -46,9 +46,18 @@ session_finder.py --dry-run        # print the resume command instead of launchi
 
 - **Type** to filter (all terms must match — AND).
 - **Up / Down** (or Ctrl-P / Ctrl-N) to move the selection.
+- **Tab** (or Right) to **preview** the highlighted session's messages before loading it.
 - **Enter** to resume the highlighted session.
 - **Ctrl-D** to toggle deep (full-text) search over all message bodies.
 - **Ctrl-U** to clear the query, **Esc** to quit.
+
+### In the preview
+
+A scrollable read-only view of the conversation (You / Claude turns):
+
+- **Up / Down / PgUp / PgDn** (and **g** / **G** for top / bottom) to scroll.
+- **Enter** or **r** to resume this session.
+- **Esc** or **q** to go back to the list.
 
 ## How it works
 
