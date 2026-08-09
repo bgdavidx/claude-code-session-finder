@@ -359,17 +359,26 @@ def _wrap(text: str, width: int) -> list[str]:
 
 
 def preview_session(stdscr, session: "Session") -> str:
-    """Full-screen scrollable transcript preview.
+    """Full-screen scrollable transcript preview with in-thread search.
 
     Returns 'resume' if the user chose to resume from here, else 'back'.
+    `/` searches within the thread; n / N jump between matches.
     """
     import curses
+
+    try:
+        curses.curs_set(0)  # read-only view: hide the cursor
+    except curses.error:
+        pass
+    try:
+        curses.init_pair(3, curses.COLOR_BLACK, curses.COLOR_YELLOW)
+    except curses.error:
+        pass
 
     turns = read_transcript(Path(session.path))
 
     def render_lines(width: int) -> list[tuple[str, int]]:
         """Build (text, attr_key) rows. attr_key: 0=user label,1=assistant label,2=body."""
-        import curses as _c
         rows: list[tuple[str, int]] = []
         if not turns:
             rows.append(("(no readable messages in this session)", 2))
@@ -382,7 +391,40 @@ def preview_session(stdscr, session: "Session") -> str:
             rows.append(("", 2))
         return rows
 
+    def prompt_search() -> str:
+        """Read a search string at the footer; Esc cancels (returns '')."""
+        curses.curs_set(1)
+        buf = ""
+        while True:
+            h, w = stdscr.getmaxyx()
+            line = f"/{buf}"
+            try:
+                stdscr.addnstr(h - 1, 0, line.ljust(w - 1), w - 1, curses.A_REVERSE)
+                stdscr.move(h - 1, min(len(line), w - 1))
+            except curses.error:
+                pass
+            stdscr.refresh()
+            c = stdscr.getch()
+            if c == 27:  # Esc
+                return ""
+            if c in (curses.KEY_ENTER, 10, 13):
+                return buf
+            if c in (curses.KEY_BACKSPACE, 127, 8):
+                buf = buf[:-1]
+            elif 32 <= c <= 126:
+                buf += chr(c)
+
     top = 0
+    term = ""              # active search term (lowercased)
+    matches: list[int] = []  # row indices containing the term
+    match_pos = -1         # index into `matches`
+    last_w = -1
+
+    def recompute_matches(rows):
+        nonlocal matches, match_pos
+        matches = [i for i, (t, _) in enumerate(rows) if term and term in t.lower()]
+        match_pos = 0 if matches else -1
+
     while True:
         h, w = stdscr.getmaxyx()
         stdscr.erase()
@@ -394,13 +436,21 @@ def preview_session(stdscr, session: "Session") -> str:
         body_top = 3
         body_h = h - body_top - 1
         rows = render_lines(w - 2)
+        if w != last_w:  # width changed -> row indices shifted; recompute matches
+            recompute_matches(rows)
+            last_w = w
         max_top = max(0, len(rows) - body_h)
         top = max(0, min(top, max_top))
 
         for i, (text, key) in enumerate(rows[top:top + body_h]):
+            idx = top + i
             attr = curses.A_NORMAL
             try:
-                if key == 0:
+                if term and idx in matches:
+                    attr = curses.color_pair(3)
+                    if matches and idx == matches[match_pos]:
+                        attr |= curses.A_BOLD
+                elif key == 0:
                     attr = curses.color_pair(2) | curses.A_BOLD
                 elif key == 1:
                     attr = curses.A_BOLD
@@ -411,19 +461,48 @@ def preview_session(stdscr, session: "Session") -> str:
             except curses.error:
                 pass
 
-        more = "" if top >= max_top else "  (more below)"
-        footer = f"UP/DOWN/PgUp/PgDn scroll  Enter/r resume  Esc/q back{more}"
+        if term:
+            pos = f"{match_pos + 1}/{len(matches)}" if matches else "no matches"
+            status = f"/{term}  [{pos}]  n/N next/prev  Esc/q back"
+        else:
+            more = "" if top >= max_top else "  (more below)"
+            status = f"UP/DOWN/PgUp/PgDn scroll  / search  Enter/r resume  Esc/q back{more}"
         try:
-            stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
+            stdscr.addnstr(h - 1, 0, status, w - 1, curses.A_DIM)
         except curses.error:
             pass
         stdscr.refresh()
 
+        def scroll_to_match():
+            """Center the current match row in the viewport."""
+            nonlocal top
+            if matches:
+                target = matches[match_pos]
+                top = max(0, min(target - body_h // 2, max_top))
+
         ch = stdscr.getch()
         if ch in (27, ord("q")):  # Esc / q
+            if term:  # first Esc clears the active search, then exits
+                term = ""
+                matches = []
+                match_pos = -1
+                continue
             return "back"
         elif ch in (curses.KEY_ENTER, 10, 13, ord("r")):
             return "resume"
+        elif ch == ord("/"):
+            entered = prompt_search()
+            curses.curs_set(0)
+            term = entered.lower()
+            recompute_matches(rows)
+            if matches:
+                scroll_to_match()
+        elif ch == ord("n") and matches:
+            match_pos = (match_pos + 1) % len(matches)
+            scroll_to_match()
+        elif ch == ord("N") and matches:
+            match_pos = (match_pos - 1) % len(matches)
+            scroll_to_match()
         elif ch in (curses.KEY_DOWN, 14):
             top += 1
         elif ch in (curses.KEY_UP, 16):
@@ -516,6 +595,10 @@ def run_tui(sessions: list[Session], initial_query: str, deep: bool) -> Session 
             elif ch in (9, curses.KEY_RIGHT):  # Tab / Right -> preview
                 if results:
                     action = preview_session(stdscr, results[selected])
+                    try:
+                        curses.curs_set(1)  # restore the list's search cursor
+                    except curses.error:
+                        pass
                     if action == "resume":
                         return results[selected]
             elif ch == 4:  # Ctrl-D -> toggle deep

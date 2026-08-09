@@ -56,8 +56,11 @@ session_finder.py --dry-run        # print the resume command instead of launchi
 A scrollable read-only view of the conversation (You / Claude turns):
 
 - **Up / Down / PgUp / PgDn** (and **g** / **G** for top / bottom) to scroll.
+- **/** to search within the thread; matches are highlighted and the current
+  position shows as `3/12`.
+- **n** / **N** to jump to the next / previous match.
 - **Enter** or **r** to resume this session.
-- **Esc** or **q** to go back to the list.
+- **Esc** or **q** to clear an active search, or go back to the list.
 
 ## How it works
 
